@@ -1,0 +1,47 @@
+"""Lab world frame (spec 8.5, FR-17).
+
+Convention fixed for the whole project: right-handed, metres internally,
+Z up, origin at the capture-volume centre, X toward the rig's front marker.
+
+The world_ref session lays the board flat at the volume centre with its X
+edge along the floor's X mark. The board frame (origin at the board's outer
+corner, X along the squares_x edge, Z = X x Y pointing *into* the board) is
+shifted by half the board size so the origin is the board centre, then
+turned 180 degrees about X so Z points up out of the floor.
+"""
+
+from __future__ import annotations
+
+from typing import Dict, Mapping
+
+import numpy as np
+
+from .charuco import BoardSpec
+from .transforms import inv_T, make_T
+
+FLIP_X = np.diag([1.0, -1.0, -1.0])
+
+
+def T_world_board_for_world_ref(board: BoardSpec, z_offset_m: float = 0.0) -> np.ndarray:
+    """World pose of a world_ref board lying face up at the origin.
+
+    ``z_offset_m`` lifts the origin from the board surface, e.g. a negative
+    board thickness puts the origin on the floor itself.
+    """
+    c = board.center_point()
+    t = -FLIP_X @ c + np.array([0.0, 0.0, -z_offset_m])
+    return make_T(FLIP_X, t)
+
+
+def T_world_ref_from_board(T_ref_board: np.ndarray, board: BoardSpec, z_offset_m: float = 0.0) -> np.ndarray:
+    """Given the world_ref board pose in the reference frame, return T_world_ref."""
+    return T_world_board_for_world_ref(board, z_offset_m) @ inv_T(T_ref_board)
+
+
+def to_world(T_cam_ref: Mapping[str, np.ndarray], T_world_ref: np.ndarray) -> Dict[str, np.ndarray]:
+    """Re-express every camera pose in the world frame: T_cam_world = T_cam_ref @ T_ref_world."""
+    T_ref_world = inv_T(T_world_ref)
+    return {c: T @ T_ref_world for c, T in T_cam_ref.items()}
+
+
+WORLD_FRAME_INFO = {"units": "m", "up": "+Z", "origin": "capture volume centre", "handedness": "right"}

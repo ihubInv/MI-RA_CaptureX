@@ -1,0 +1,11 @@
+# ChArUco board definition (FR-10). square_mm and marker_mm must be the values
+# measured with calipers after printing, not the design values (section 8.1).
+board_id: CHARUCO_A1_V1
+squares_x: 12
+squares_y: 9
+square_mm: 60.0
+marker_mm: 45.0
+dictionary: DICT_5X5_1000
+material: aluminium composite (Dibond), 3 mm
+measured_on: 2026-12-20
+measured_by: <operator>

@@ -1,0 +1,31 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+html { color-scheme: dark; }
+html, body, #root { height: 100%; }
+body {
+  @apply bg-surface-0 font-sans text-ink antialiased;
+  font-variant-numeric: tabular-nums;
+}
+:focus-visible { outline: 2px solid #4f8ff7; outline-offset: 2px; }
+
+/* Thin, quiet scrollbars that match the surfaces. */
+* { scrollbar-width: thin; scrollbar-color: #363d4a transparent; }
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-thumb { background: #363d4a; border-radius: 8px; border: 2px solid transparent; background-clip: padding-box; }
+::-webkit-scrollbar-track { background: transparent; }
+
+/* Tables across the app: quiet row separators and hover. */
+@layer base {
+  table { border-collapse: collapse; }
+  tbody tr { border-top: 1px solid #232833; }
+  tbody tr:hover { background: rgba(255, 255, 255, 0.015); }
+}
+
+.brand-text {
+  background: linear-gradient(90deg, #f26a2e 0%, #c0508f 38%, #4f8ff7 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}

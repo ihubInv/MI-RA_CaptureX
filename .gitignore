@@ -1,0 +1,36 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+.env
+data/
+calibration_data/
+calibration_profiles/
+*.sqlite3
+*.sqlite3-*
+frontend/node_modules/
+frontend/dist/
+demo_data/
+
+# local-only files
+*.local.txt
+*.local.md
+tools/
+
+# recordings, camera data and machine-local output
+footage/
+takes/
+backups/
+config/backups/
+logs/
+frontend/tsconfig.tsbuildinfo
+
+# keys/certs MediaMTX generates on first start
+auto.crt
+auto.key
+*.key
+*.pem
+*.egg-info/

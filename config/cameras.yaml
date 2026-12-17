@@ -1,0 +1,24 @@
+# VRCS camera inventory (FR-01).
+# IPs are the lab's static addresses (cameras 192.168.50.2-17, workstation .100).
+# Serials, lenses and mount labels are still placeholders: fill in the real ones.
+# Synced to the `cameras` table on API start-up and by `vrcs inventory-sync`.
+network:
+  workstation_ip: "192.168.50.100"
+  subnet_mask: "255.255.255.0"
+cameras:
+  - {id: CAM_01, ip: "192.168.50.2", mount_label: "Ring A, 0 deg",   model: "Blackmagic PYXIS 6K", lens: {model: "<lens>", focal_mm: 35}}
+  - {id: CAM_02, ip: "192.168.50.3", mount_label: "Ring A, 45 deg",  model: "Blackmagic PYXIS 6K", lens: {model: "<lens>", focal_mm: 35}}
+  - {id: CAM_03, ip: "192.168.50.4", mount_label: "Ring A, 90 deg",  model: "Blackmagic PYXIS 6K", lens: {model: "<lens>", focal_mm: 35}}
+  - {id: CAM_04, ip: "192.168.50.5", mount_label: "Ring A, 135 deg", model: "Blackmagic PYXIS 6K", lens: {model: "<lens>", focal_mm: 35}}
+  - {id: CAM_05, ip: "192.168.50.6", mount_label: "Ring A, 180 deg", model: "Blackmagic PYXIS 6K", lens: {model: "<lens>", focal_mm: 35}}
+  - {id: CAM_06, ip: "192.168.50.7", mount_label: "Ring A, 225 deg", model: "Blackmagic PYXIS 6K", lens: {model: "<lens>", focal_mm: 35}}
+  - {id: CAM_07, ip: "192.168.50.8", mount_label: "Ring A, 270 deg", model: "Blackmagic PYXIS 6K", lens: {model: "<lens>", focal_mm: 35}}
+  - {id: CAM_08, ip: "192.168.50.9", mount_label: "Ring A, 315 deg", model: "Blackmagic PYXIS 6K", lens: {model: "<lens>", focal_mm: 35}}
+  - {id: CAM_09, ip: "192.168.50.10", mount_label: "Ring B, 22.5 deg",  model: "Blackmagic PYXIS 6K", lens: {model: "<lens>", focal_mm: 35}}
+  - {id: CAM_10, ip: "192.168.50.11", mount_label: "Ring B, 67.5 deg",  model: "Blackmagic PYXIS 6K", lens: {model: "<lens>", focal_mm: 35}}
+  - {id: CAM_11, ip: "192.168.50.12", mount_label: "Ring B, 112.5 deg", model: "Blackmagic PYXIS 6K", lens: {model: "<lens>", focal_mm: 35}}
+  - {id: CAM_12, ip: "192.168.50.13", mount_label: "Ring B, 157.5 deg", model: "Blackmagic PYXIS 6K", lens: {model: "<lens>", focal_mm: 35}}
+  - {id: CAM_13, ip: "192.168.50.14", mount_label: "Ring B, 202.5 deg", model: "Blackmagic PYXIS 6K", lens: {model: "<lens>", focal_mm: 35}}
+  - {id: CAM_14, ip: "192.168.50.15", mount_label: "Ring B, 247.5 deg", model: "Blackmagic PYXIS 6K", lens: {model: "<lens>", focal_mm: 35}}
+  - {id: CAM_15, ip: "192.168.50.16", mount_label: "Ring B, 292.5 deg", model: "Blackmagic PYXIS 6K", lens: {model: "<lens>", focal_mm: 35}}
+  - {id: CAM_16, ip: "192.168.50.17", mount_label: "Ring B, 337.5 deg", model: "Blackmagic PYXIS 6K", lens: {model: "<lens>", focal_mm: 35}}

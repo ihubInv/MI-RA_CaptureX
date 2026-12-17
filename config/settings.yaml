@@ -1,0 +1,73 @@
+# VRCS settings. Values here are the spec's starting defaults (section 13).
+# Thresholds should be retuned in Phase 6 from five back-to-back verification checks (section 9.2).
+
+polling:
+  interval_s: 10          # FR-02
+  timeout_s: 2
+  fail_count: 3           # consecutive failures before Degraded / Offline
+  use_camera_websocket: false   # subscribe to /control/api/v1/event/websocket where firmware supports it
+
+calibration:
+  min_corners: 12
+  outlier_factor: 3.0     # drop views with error above factor x median, then rerun (section 8.3)
+  huber_px: 1.5
+  dist_model: opencv5     # opencv5 | rational8
+  detect_downscale: 0.5   # detect on a 50% image, refine corners at full resolution
+  ba_max_nfev: 200
+
+acquisition:
+  blur_percentile: 20     # reject frames below this percentile of the camera's session
+  max_clipped_fraction: 0.02
+  min_tilt_spread_deg: 15
+  duplicate_deg: 2.0
+  duplicate_frac_width: 0.02
+
+world:
+  up: "+Z"
+  units: m
+  volume_mm: [4000, 4000, 2500]
+
+monitoring:
+  thresholds: {stable_mm: 1.0, moved_mm: 3.0, stable_deg: 0.05, moved_deg: 0.20}
+  per_camera_thresholds: {}     # e.g. CAM_03: {stable_mm: 1.2, moved_mm: 3.0, stable_deg: 0.06, moved_deg: 0.20}
+  optics_tolerance: {focus_normalised: 0.005, zoom_mm: 0.5}
+  reproj_jump_factor: 2.0
+  target_misplaced_min_fraction: 0.5   # share of cameras that must fit one rigid shift
+  verification_overdue_days: 7
+
+sync:
+  # Frame-level sync across all cameras (spec 6). Checked before every Record.
+  require_genlock: true             # every camera reports timing reference locked
+  require_shared_timecode: true     # every camera's timecode input is External and they agree
+  max_timecode_offset_frames: 1     # allowed disagreement after correcting for network delay
+  block_unsynced_record: true       # Record refuses (operator can override) when any check fails
+  # Flash sync fallback: one flash seen by all cameras marks the same instant in every clip.
+  flash_min_rise: 4.0               # grey levels (0-255) the mean image must jump
+  flash_min_score: 8.0              # jump size in robust standard deviations of frame-to-frame change
+  flash_search_seconds: 60          # look for the flash in the first N seconds of each clip
+  # Software clock sync (no genlock / timecode hardware): VRCS measures each camera's timecode
+  # clock against this PC at record start and stop, then matches clips frame for frame.
+  # When on, missing genlock / shared timecode are warnings, not blockers.
+  software_sync: true
+  clock_measure_seconds: 1.0        # how long each camera's timecode is read at start and at stop
+  max_clock_uncertainty_ms: 8.0     # warn when a camera's clock could not be pinned tighter than this
+
+auth:
+  token_hours: 12
+  # Set VRCS_JWT_SECRET in the environment; never commit a real secret.
+
+live:
+  # Live view (Live page): cameras push a 1080p preview over RTMP to MediaMTX on this PC,
+  # the dashboard plays it over WebRTC. Recording is not affected.
+  server_ip: null                   # null = cameras.yaml network.workstation_ip (192.168.50.100)
+  rtmp_port: 1935
+  webrtc_port: 8889
+  hls_port: 8888
+  mediamtx_api: http://127.0.0.1:9997
+  mediamtx_exe: tools/mediamtx/mediamtx.exe      # relative to the vrcs folder
+  mediamtx_config: config/mediamtx.yml
+  autostart_mediamtx: true          # the API starts MediaMTX if it is not already running
+
+paths:
+  data_root: calibration_data
+  profiles_root: calibration_profiles

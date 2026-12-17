@@ -1,0 +1,62 @@
+# VRCS deployment (spec section 4 / 13). One workstation on the camera LAN.
+#   cp .env.example .env   # set secrets
+#   docker compose up -d --build
+#   docker compose exec api alembic upgrade head
+#   docker compose exec api vrcs create-user <name> --role admin --password <pw>
+x-backend: &backend
+  build: {context: ., dockerfile: backend/Dockerfile}
+  env_file: .env
+  environment:
+    VRCS_DATABASE_URL: postgresql+psycopg2://vrcs:${POSTGRES_PASSWORD}@db:5432/vrcs
+    VRCS_REDIS_URL: redis://redis:6379/0
+    VRCS_JOB_BACKEND: dramatiq
+  volumes:
+    - ${VRCS_DATA_DIR:-./data}:/data
+    - ./config:/app/config:ro
+  depends_on:
+    db: {condition: service_healthy}
+    redis: {condition: service_started}
+  restart: unless-stopped
+
+services:
+  api:
+    <<: *backend
+    environment:
+      VRCS_DATABASE_URL: postgresql+psycopg2://vrcs:${POSTGRES_PASSWORD}@db:5432/vrcs
+      VRCS_REDIS_URL: redis://redis:6379/0
+      VRCS_JOB_BACKEND: dramatiq
+      # The camera poller runs inside the API process (asyncio, 16 cameras every 10 s);
+      # see docs/adr/ADR-003-poller-in-api-process.md.
+    command: sh -c "alembic upgrade head && uvicorn vrcs.api.app:app --host 0.0.0.0 --port 8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://localhost:8000/api/health')"]
+      interval: 30s
+
+  worker:
+    <<: *backend
+    command: dramatiq vrcs.jobs.worker --processes 1 --threads 2
+
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: vrcs
+      POSTGRES_USER: vrcs
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U vrcs"]
+      interval: 5s
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+
+  web:
+    build: {context: ., dockerfile: frontend.Dockerfile}
+    ports: ["80:80"]
+    depends_on: [api]
+    restart: unless-stopped
+
+volumes:
+  pgdata:
