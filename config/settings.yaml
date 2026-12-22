@@ -14,6 +14,7 @@ calibration:
   dist_model: opencv5     # opencv5 | rational8
   detect_downscale: 0.5   # detect on a 50% image, refine corners at full resolution
   ba_max_nfev: 200
+  pose_graph: true        # optimise every camera-pair link (not only the spanning tree) before bundle adjustment
 
 acquisition:
   blur_percentile: 20     # reject frames below this percentile of the camera's session
@@ -26,6 +27,12 @@ world:
   up: "+Z"
   units: m
   volume_mm: [4000, 4000, 2500]
+  # Measured placement of the fixed world_ref board (see docs/procedures/SOP-03-checkerboard-spatial-sync.md).
+  # Centre in world metres; rotation (rx, ry, rz) degrees from "face up, rows along +X".
+  # All zero = board lying face up at the volume centre. Can be overridden per extrinsic job.
+  reference_board_pose:
+    position_m: [0.0, 0.0, 0.0]
+    rotation_deg: [0.0, 0.0, 0.0]
 
 monitoring:
   thresholds: {stable_mm: 1.0, moved_mm: 3.0, stable_deg: 0.05, moved_deg: 0.20}
@@ -33,6 +40,7 @@ monitoring:
   optics_tolerance: {focus_normalised: 0.005, zoom_mm: 0.5}
   reproj_jump_factor: 2.0
   target_misplaced_min_fraction: 0.5   # share of cameras that must fit one rigid shift
+  max_observation_px: 2.0              # worse target fit: camera is Not verified, never Moved
   verification_overdue_days: 7
 
 sync:
@@ -51,6 +59,10 @@ sync:
   software_sync: true
   clock_measure_seconds: 1.0        # how long each camera's timecode is read at start and at stop
   max_clock_uncertainty_ms: 8.0     # warn when a camera's clock could not be pinned tighter than this
+  # Live streaming changes record timing: a streaming camera starts ~150 ms later and ends its clip on a
+  # whole second, a non-streaming one stops at once (see backend/vrcs/acquisition/record_timing.py).
+  uniform_stream_state: true        # before Record, start the live stream on cameras that are not streaming
+  align_stop: true                  # time Stop so every streaming camera ends on the same whole second
 
 auth:
   token_hours: 12
@@ -67,6 +79,26 @@ live:
   mediamtx_exe: tools/mediamtx/mediamtx.exe      # relative to the vrcs folder
   mediamtx_config: config/mediamtx.yml
   autostart_mediamtx: true          # the API starts MediaMTX if it is not already running
+
+spatial:
+  # Spatial sync (Spatial page): one world frame for all cameras, kept current when a camera moves.
+  # Movement is judged from fixed reference targets (verification boards that never move),
+  # never from network reachability. An update is always a new draft; approval stays manual.
+  update:
+    statuses: [moved]               # add "watch" to also re-pose cameras between the Stable and Moved limits
+    min_targets: 2                  # a camera re-posed from one planar board has several mm of noise
+    max_reproj_px: 1.5              # re-solved pose must fit the targets this well
+    min_anchor_cameras: 2           # Stable cameras that agree on the targets; they hold the world frame
+  live_check:
+    frames: 5                       # frames grabbed per camera from its live stream
+    fps: 2.0
+    timeout_s: 25
+    reference_targets: []           # board keys; empty = the targets of the baseline's reference check
+  watch:
+    enabled: false                  # periodic spatial check from the live streams
+    interval_min: 30
+    auto_draft: true                # create (never approve) an updated draft when cameras moved
+  min_separation_mm: 50             # two camera centres closer than this is an error
 
 paths:
   data_root: calibration_data

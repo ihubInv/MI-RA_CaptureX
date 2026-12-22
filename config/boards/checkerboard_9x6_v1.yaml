@@ -1,0 +1,13 @@
+# Plain black-and-white checkerboard (no ArUco markers).
+# inner_cols / inner_rows count the INNER corners (OpenCV patternSize), not squares:
+# a board of 10 x 7 squares has 9 x 6 inner corners.
+# Use one odd and one even count (9 x 6, 7 x 10, ...): an 8 x 6 board looks the same turned
+# 180 degrees and is refused for extrinsic calibration and world reference.
+# square_mm must be the value measured with calipers after printing, not the design value.
+board_id: CHECKERBOARD_9X6_V1
+inner_cols: 9
+inner_rows: 6
+square_mm: 60.0
+material: aluminium composite (Dibond), 3 mm
+measured_on: 2026-12-20
+measured_by: <operator>

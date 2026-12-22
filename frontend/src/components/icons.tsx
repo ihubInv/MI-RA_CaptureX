@@ -36,6 +36,12 @@ const PATHS: Record<string, ReactNode> = {
       <path d="m3 8 9 5 9-5M12 13v8" />
     </>
   ),
+  spatial: (
+    <>
+      <path d="M12 12V3M12 12l8 4.5M12 12l-8 4.5" />
+      <path d="m10 5 2-2 2 2M18 14.5l2 2-2.8.7M6.8 17.2 4 16.5l2-2" />
+    </>
+  ),
   monitoring: <path d="M22 12h-4l-3 9L9 3l-3 9H2" />,
   reports: (
     <>

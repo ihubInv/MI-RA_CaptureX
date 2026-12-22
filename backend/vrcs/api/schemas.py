@@ -133,6 +133,31 @@ class ExtrinsicBody(BaseModel):
     intrinsics_profile_id: Optional[int] = None
     fixed_camera_ids: Optional[List[str]] = Field(None, description="Selective recalibration: Stable cameras held fixed")
     refine_intrinsics: bool = False
+    world_ref_pose: Optional["BoardPose"] = Field(None, description="Measured world pose of the world_ref board; default: world.reference_board_pose")
+    camera_ids: Optional[List[str]] = Field(None, description="Calibrate only these session cameras (e.g. a two-camera validation)")
+    pose_graph: Optional[bool] = Field(None, description="Global pose-graph refinement before bundle adjustment; default: calibration.pose_graph")
+
+
+class BoardPose(BaseModel):
+    """Board face frame: origin at the board centre, x along a row, z out of the printed face."""
+
+    position_m: List[float] = Field(default_factory=lambda: [0.0, 0.0, 0.0], min_length=3, max_length=3)
+    rotation_deg: List[float] = Field(default_factory=lambda: [0.0, 0.0, 0.0], min_length=3, max_length=3)
+
+
+class CheckerboardBody(BaseModel):
+    """A plain black-and-white checkerboard, counted by inner corners (OpenCV patternSize)."""
+
+    board_id: str = Field(..., min_length=1, max_length=64)
+    inner_cols: int = Field(..., ge=2, le=60)
+    inner_rows: int = Field(..., ge=2, le=60)
+    square_mm: float = Field(..., gt=0, le=1000)
+    material: Optional[str] = None
+    measured_on: Optional[str] = None
+    measured_by: Optional[str] = None
+
+
+ExtrinsicBody.model_rebuild()
 
 
 class RejectBody(BaseModel):
@@ -145,3 +170,20 @@ class VerifyBody(BaseModel):
 
 class TuneBody(BaseModel):
     verification_ids: List[int]
+
+
+class SpatialUpdateBody(BaseModel):
+    verification_id: int
+    camera_ids: Optional[List[str]] = None  # default: the cameras the check found Moved
+    include_watch: bool = False
+    min_targets: Optional[int] = Field(None, ge=1, le=10, description="Override spatial.update.min_targets, e.g. 1 for a single fixed checkerboard")
+
+
+class SpatialCheckBody(BaseModel):
+    camera_ids: Optional[List[str]] = None
+    auto_update: Optional[bool] = None  # default: settings spatial.watch.auto_draft
+
+
+class SpatialWatchBody(BaseModel):
+    enabled: bool
+    interval_min: Optional[float] = Field(default=None, ge=1, le=24 * 60)

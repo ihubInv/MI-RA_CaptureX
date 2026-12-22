@@ -40,7 +40,7 @@ def register_board(body: BoardBody, st: AppState = Depends(get_state), p: Princi
                      marker_id_offset=body.marker_id_offset, material=body.material,
                      measured_on=body.measured_on or "", measured_by=body.measured_by or "")
     try:
-        spec.make_cv_board()
+        spec.validate()
     except Exception as e:  # noqa: BLE001 - bad dictionary or geometry
         raise repo.DomainError("BAD_BOARD", f"OpenCV rejects this board: {e}")
     with st.db.session() as s:

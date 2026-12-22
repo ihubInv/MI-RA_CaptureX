@@ -30,7 +30,7 @@ from ..db import repository as repo
 from ..db.session import Database
 from ..jobs.events import hub
 from ..jobs.runner import make_runner
-from . import routes_calibration, routes_cameras, routes_live, routes_monitoring, routes_sessions, routes_setup, routes_system
+from . import routes_calibration, routes_cameras, routes_live, routes_monitoring, routes_sessions, routes_setup, routes_spatial, routes_system
 from .state import AppState
 
 log = logging.getLogger("vrcs")
@@ -126,6 +126,10 @@ def create_app(db_url: Optional[str] = None, start_poller: Optional[bool] = None
                 await asyncio.sleep(24 * 3600)
 
         tasks.append(asyncio.create_task(prune_daily()))
+        if poll_on:
+            from ..spatial import watch as spatial_watch
+
+            tasks.append(asyncio.create_task(spatial_watch.run(state, routes_spatial.watch_state(state))))
         app.state.vrcs = state
         try:
             yield
@@ -159,7 +163,7 @@ def create_app(db_url: Optional[str] = None, start_poller: Optional[bool] = None
     async def validation_error(_r: Request, e: RequestValidationError) -> JSONResponse:
         return _error("VALIDATION_ERROR", "the request is not valid", 422, {"errors": repo.to_jsonable(e.errors())})
 
-    for r in (routes_system, routes_cameras, routes_sessions, routes_calibration, routes_monitoring, routes_setup):
+    for r in (routes_system, routes_cameras, routes_sessions, routes_calibration, routes_monitoring, routes_setup, routes_spatial):
         app.include_router(r.router)
     app.include_router(routes_cameras.sync_router)
     app.include_router(routes_live.router)

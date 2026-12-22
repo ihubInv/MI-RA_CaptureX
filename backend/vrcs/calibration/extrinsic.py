@@ -67,6 +67,9 @@ class ExtrinsicResult:
     world_defined_by: str  # "world_ref" | "fixed_cameras" | "reference_camera"
     world_ref_rms_px: Optional[float] = None
     consistency: Dict[str, object] = field(default_factory=dict)
+    pose_graph: Optional[Dict[str, object]] = None  # vrcs.spatial.pose_graph summary, when it ran
+    world_ref_T_world_board: Optional[np.ndarray] = None  # the reference board's known world pose
+    world_ref_T_cam_board: Dict[str, np.ndarray] = field(default_factory=dict)  # per camera that saw it
 
     @property
     def mean_px(self) -> float:
@@ -95,6 +98,8 @@ def calibrate_extrinsics(
     huber_px: float = 1.5,
     max_nfev: int = 200,
     progress: Optional[Progress] = None,
+    pose_graph: bool = False,
+    world_ref_T_world_board: Optional[np.ndarray] = None,
 ) -> ExtrinsicResult:
     """Full rig calibration, or selective recalibration when ``fixed_T_cam_world`` is given.
 
@@ -105,7 +110,25 @@ def calibrate_extrinsics(
     only the other cameras and the board poses are solved, so the world
     frame cannot drift. Each recalibrated camera must share board views
     with at least two fixed cameras.
+
+    ``pose_graph``: refine the chained poses over every camera-pair link
+    (not only the spanning tree) before bundle adjustment.
+
+    ``world_ref_T_world_board``: the measured world pose of the world_ref
+    board (``world_frame.T_world_board_from_pose``). When omitted the board
+    is taken to lie face up at the origin.
+
+    A checkerboard that looks the same turned 180 degrees is refused: two
+    cameras could number its corners in opposite orders.
     """
+    for b in (board, world_ref_board):
+        if b is not None and b.orientation_ambiguous:
+            c, r = b.inner_corners
+            raise CalibrationError(
+                "AMBIGUOUS_BOARD",
+                f"checkerboard {b.board_id} ({c} x {r} inner corners) looks the same turned 180 degrees",
+                {"board_id": b.board_id, "advice": "Use a board whose inner corner counts are one odd, one even (e.g. 9 x 6)."},
+            )
     cams = sorted(c for c in detections if c in intrinsics)
     if not cams:
         raise CalibrationError("NO_CAMERAS", "no camera has both detections and intrinsics")
@@ -118,6 +141,15 @@ def calibrate_extrinsics(
     _emit(progress, "camera_graph", 0.15, reference=graph.reference)
 
     T_cam_ref = chain_poses(poses, graph)
+    pg_summary: Optional[Dict[str, object]] = None
+    if pose_graph:
+        from ..spatial.pose_graph import refine_chain
+
+        pg = refine_chain(poses, graph, T_cam_ref)
+        if pg is not None:
+            T_cam_ref = pg.T_cam_ref
+            pg_summary = pg.summary()
+            _emit(progress, "pose_graph", 0.2, evaluations=pg.nfev)
     selective = bool(fixed_T_cam_world)
     fixed: List[str] = []
     if selective:
@@ -171,6 +203,7 @@ def calibrate_extrinsics(
     _emit(progress, "world_frame", 0.85)
 
     world_rms: Optional[float] = None
+    wr_T_cam_board: Dict[str, np.ndarray] = {}
     if selective:
         T_cam_world = dict(ba.T_cam_ref)
         T_world_ref = np.eye(4)
@@ -194,8 +227,11 @@ def calibrate_extrinsics(
             raise CalibrationError("WORLD_REF_NOT_SEEN", "no calibrated camera saw the world_ref board")
         T_ref_wrboard = average_transforms(T_wr_list)
         world_rms = float(np.mean(rms_list))
-        T_world_ref = T_world_ref_from_board(T_ref_wrboard, wr_board, world_z_offset_m)
+        T_world_ref = T_world_ref_from_board(T_ref_wrboard, wr_board, world_z_offset_m, world_ref_T_world_board)
         T_cam_world = to_world(ba.T_cam_ref, T_world_ref)
+        world_ref_T_world_board = T_world_ref @ T_ref_wrboard
+        wr_seen_by = sorted({c for by_cam in frames.values() for c in by_cam if c in ba.T_cam_ref})
+        wr_T_cam_board = {c: ba.T_cam_ref[c] @ T_ref_wrboard for c in wr_seen_by}
         defined_by = "world_ref"
     else:
         T_world_ref = np.eye(4)
@@ -234,6 +270,9 @@ def calibrate_extrinsics(
         world_defined_by=defined_by,
         world_ref_rms_px=world_rms,
         consistency=consistency,
+        pose_graph=pg_summary,
+        world_ref_T_world_board=world_ref_T_world_board if defined_by == "world_ref" else None,
+        world_ref_T_cam_board=wr_T_cam_board,
     )
 
 

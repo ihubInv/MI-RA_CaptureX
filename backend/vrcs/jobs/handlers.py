@@ -18,6 +18,7 @@ from ..acquisition.sessions import SessionInfo, SessionStore, SessionType, atomi
 from ..calibration.charuco import BoardSpec, CameraDetections, Detection, detect_files
 from ..calibration.extrinsic import calibrate_extrinsics, check_selective_consistency
 from ..calibration.intrinsic import CalibrationError, calibrate_intrinsics, coverage_heatmap
+from ..calibration.world_frame import T_world_board_from_pose
 from ..config import git_commit
 from ..db import models as m
 from ..db import repository as repo
@@ -480,6 +481,14 @@ def job_extrinsic(ctx: JobContext) -> Dict[str, Any]:
     info = st.load(sid)
     _t, board, _ = _session_board(ctx, sid)
     cams = info.cameras
+    if ctx.params.get("camera_ids"):
+        wanted = set(ctx.params["camera_ids"])
+        unknown = sorted(wanted - set(cams))
+        if unknown:
+            raise CalibrationError("BAD_CAMERAS", f"{', '.join(unknown)} not in session {sid}", {"cameras": unknown})
+        cams = [c for c in cams if c in wanted]
+        if len(cams) < 2:
+            raise CalibrationError("BAD_CAMERAS", "extrinsic calibration needs at least two cameras")
 
     with ctx.db.session() as s:
         intr_map = repo.resolve_intrinsics(s, cams, ctx.params.get("intrinsics_profile_id"))
@@ -496,9 +505,19 @@ def job_extrinsic(ctx: JobContext) -> Dict[str, Any]:
 
     dets = {c: kept_detections(st, sid, c).detections for c in cams}
     wr_dets = None
+    wr_board: Optional[BoardSpec] = None
+    wr_pose: Optional[Dict[str, List[float]]] = None
+    T_world_wrboard = None
     if wr_sid and not fixed_ids:
         wr_info = st.load(wr_sid)
-        wr_dets = {c: CameraDetections.load(st.detections_path(wr_sid, c)).detections for c in wr_info.cameras if st.detections_path(wr_sid, c).exists()}
+        wr_dets = {c: CameraDetections.load(st.detections_path(wr_sid, c)).detections for c in wr_info.cameras
+                   if c in cams and st.detections_path(wr_sid, c).exists()}
+        wr_board = _session_board(ctx, wr_sid)[1]
+        pose = ctx.params.get("world_ref_pose") or (ctx.cfg.get("world") or {}).get("reference_board_pose") or {}
+        wr_pose = {"position_m": [float(v) for v in pose.get("position_m", (0, 0, 0))],
+                   "rotation_deg": [float(v) for v in pose.get("rotation_deg", (0, 0, 0))]}
+        T_world_wrboard = T_world_board_from_pose(wr_board, wr_pose["position_m"], wr_pose["rotation_deg"])
+        ctx.log(f"world reference {wr_board.board_id} at {wr_pose['position_m']} m, rotation {wr_pose['rotation_deg']} deg")
     fixed_T = None
     if fixed_ids:
         if active is None:
@@ -514,10 +533,12 @@ def job_extrinsic(ctx: JobContext) -> Dict[str, Any]:
             ctx.log(msg)
 
     res = calibrate_extrinsics(
-        dets, intrinsics, board, world_ref_detections=wr_dets, fixed_T_cam_world=fixed_T,
+        dets, intrinsics, board, world_ref_detections=wr_dets, world_ref_board=wr_board,
+        world_ref_T_world_board=T_world_wrboard, fixed_T_cam_world=fixed_T,
         refine_intrinsics=bool(ctx.params.get("refine_intrinsics")), min_corners=int(cal["min_corners"]),
         huber_px=float(cal["huber_px"]), max_nfev=int(cal["ba_max_nfev"]),
         progress=on_progress,
+        pose_graph=bool(ctx.params["pose_graph"] if ctx.params.get("pose_graph") is not None else cal.get("pose_graph", True)),
     )
     entries: Dict[str, Dict[str, Any]] = dict(base_entries) if fixed_ids else {}
     for c, e in res.cameras.items():
@@ -541,7 +562,20 @@ def job_extrinsic(ctx: JobContext) -> Dict[str, Any]:
         "board_positions": {str(f): T.tolist() for f, T in list(res.T_world_board.items())[:400]},
         "consistency": {**res.consistency, **consistency},
         "selective": fixed_ids,
+        "pose_graph": res.pose_graph,
     }
+    if res.world_ref_T_world_board is not None and wr_board is not None:
+        sx, sy = wr_board.squares_x * wr_board.square_m, wr_board.squares_y * wr_board.square_m
+        outline = np.array([[0, 0, 0], [sx, 0, 0], [sx, sy, 0], [0, sy, 0]], float)
+        Tw = res.world_ref_T_world_board
+        extra["world_reference"] = {
+            "board_id": wr_board.board_id, "session_id": wr_sid, **(wr_pose or {}),
+            "T_world_board": Tw.tolist(),
+            "outline_world_m": (outline @ Tw[:3, :3].T + Tw[:3, 3]).tolist(),
+            "seen_by": sorted(res.world_ref_T_cam_board),
+        }
+    if board.is_chessboard:
+        extra["checkerboard"] = {"board_id": board.board_id, "inner_corners": list(board.inner_corners), "square_mm": board.square_mm}
     sessions = [sid] + ([wr_sid] if wr_sid else [])
     with ctx.db.session() as s:
         row = s.get(m.Session, sid)
@@ -606,7 +640,8 @@ def job_verify(ctx: JobContext) -> Dict[str, Any]:
     r = verify(baseline, observations, th, lens_now=lens_now, offline=offline,
                optics_tolerance=mon["optics_tolerance"], reproj_jump_factor=float(mon["reproj_jump_factor"]),
                min_corners=int(ctx.cfg["calibration"]["min_corners"]),
-               misplaced_min_fraction=float(mon["target_misplaced_min_fraction"]))
+               misplaced_min_fraction=float(mon["target_misplaced_min_fraction"]),
+               max_observation_px=float(mon["max_observation_px"]) if mon.get("max_observation_px") else None)
     summary = r.summary()
     alerts = []
     with ctx.db.session() as s:
@@ -616,9 +651,12 @@ def job_verify(ctx: JobContext) -> Dict[str, Any]:
         s.flush()
         for cam, mv in r.cameras.items():
             d = mv.to_dict()
+            detail = {k: d[k] for k in ("reproj_px", "n_frames", "n_targets", "consensus_inlier", "center_now_m")}
+            # Full re-solved pose in the baseline world frame, for the spatial update (vrcs.spatial).
+            detail["T_cam_world_current"] = None if mv.T_cam_world_current is None else np.asarray(mv.T_cam_world_current).tolist()
             s.add(m.MovementResult(verification_id=v.id, camera_id=cam, d_trans_mm=mv.d_trans_mm, d_rot_deg=mv.d_rot_deg,
                                    d_reproj_px=mv.d_reproj_px, status=mv.status.value, action=mv.action.value,
-                                   reasons=mv.reasons, detail={k: d[k] for k in ("reproj_px", "n_frames", "n_targets", "consensus_inlier", "center_now_m")}))
+                                   reasons=mv.reasons, detail=detail))
             a = alert_text(mv, base_ver)
             if a and not (r.target_misplaced and mv.status != Status.MOVED and mv.status != Status.OPTICS_CHANGED):
                 row = repo.create_alert(s, a["severity"], "verification", a["text"], cam, v.id)

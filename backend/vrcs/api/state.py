@@ -27,6 +27,7 @@ class AppState:
     live_task: Any = None  # asyncio task running auto capture
     inventory_file: Optional[Path] = None  # the cameras.yaml this process loaded (rig setup saves there)
     poller_factory: Any = None  # cameras -> Poller; rig setup uses it to restart polling with a new inventory
+    spatial_watch: Any = None  # spatial.watch.WatchState: periodic spatial check
 
     @property
     def sessions(self) -> SessionStore:

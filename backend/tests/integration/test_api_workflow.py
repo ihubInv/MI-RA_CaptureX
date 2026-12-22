@@ -239,6 +239,66 @@ def test_full_workflow(client, tokens, demo):
     assert client.post(f"/api/profiles/{v10}/approve", headers=auth(tokens["lead"])).json()["error"]["code"] == "NOT_DRAFT"
 
 
+def test_spatial_sync(client, tokens, demo):
+    """Runs after test_full_workflow: v1.1 is the baseline, CAM_02's bump was checked against v1.0."""
+    ids = board_ids_existing(client)
+    main = ids["DEMO_8X6_100"]
+    targets = [v for k, v in ids.items() if k.startswith("VERIFY_")]
+    rig = client.get("/api/spatial/rig").json()
+    assert rig["profile"]["rig_version"] == "1.1" and len(rig["cameras"]) == 4 and rig["validation"]["ok"]
+    assert rig["pose_graph"] is None or rig["pose_graph"]["edges"] >= 3
+    pairs = client.get("/api/spatial/pairs").json()
+    assert len(pairs) == 6 and all(len(p["T_a_b"]) == 4 for p in pairs)
+    csv_text = client.get("/api/spatial/pairs", params={"format": "csv"}).text
+    assert csv_text.splitlines()[0].startswith("a,b,baseline_mm") and len(csv_text.splitlines()) == 7
+
+    # The old check was made against v1.0: comparable, but no longer a basis for an update.
+    old = next(v for v in client.get("/api/verifications").json() if any(r["status"] == "moved" for r in v["results"]))
+    cmp = client.get(f"/api/spatial/checks/{old['id']}").json()
+    assert cmp["has_poses"] and not cmp["baseline_is_active"] and "CAM_02" in cmp["flagged"]
+    assert [c["camera_id"] for c in cmp["cameras"] if c["status"] == "moved"] == ["CAM_02"]
+    assert next(c for c in cmp["cameras"] if c["camera_id"] == "CAM_02")["d_trans_mm"] == pytest.approx(10.0, abs=2.0)
+    r = client.post("/api/spatial/update", json={"verification_id": old["id"]}, headers=auth(tokens["op"])).json()
+    t0 = time.time()
+    while r["state"] not in ("succeeded", "failed") and time.time() - t0 < 60:
+        time.sleep(0.2)
+        r = client.get(f"/api/jobs/{r['job_id']}").json()
+    assert r["state"] == "failed" and r["error"]["code"] == "BASELINE_CHANGED"
+
+    # Reference check against v1.1, then the bumped camera.
+    v1 = make_session(client, tokens, "verification", demo / "verification", main, targets)
+    assert wait_job(client, client.post("/api/verify", json={"session_id": v1}, headers=auth(tokens["op"])).json())["result"]["counts"]["moved"] == 0
+    v2 = make_session(client, tokens, "verification", demo / "verification_moved", main, targets)
+    vid = wait_job(client, client.post("/api/verify", json={"session_id": v2}, headers=auth(tokens["op"])).json())["result"]["verification_id"]
+    plan = client.post("/api/spatial/plan", json={"verification_id": vid}).json()
+    assert plan["ok"] and list(plan["updated"]) == ["CAM_02"], plan
+    assert client.post("/api/spatial/update", json={"verification_id": vid}).status_code == 401  # needs a login
+    j = wait_job(client, client.post("/api/spatial/update", json={"verification_id": vid}, headers=auth(tokens["op"])).json())
+    res = j["result"]
+    assert res["rig_version"] == "1.2" and list(res["updated"]) == ["CAM_02"]
+    assert res["updated"]["CAM_02"]["d_trans_mm"] == pytest.approx(10.0, abs=2.0)
+
+    # The draft re-poses CAM_02 only; the baseline stays approved until a person approves the draft.
+    draft = client.get(f"/api/profiles/{res['profile_id']}").json()
+    base = client.get("/api/profiles/active").json()
+    assert draft["status"] == "draft" and base["rig_version"] == "1.1"
+    d_c = {c["camera_id"]: c for c in draft["document"]["cameras"]}
+    b_c = {c["camera_id"]: c for c in base["document"]["cameras"]}
+    for c in ("CAM_01", "CAM_03", "CAM_04"):
+        assert d_c[c]["R"] == b_c[c]["R"] and d_c[c]["t"] == b_c[c]["t"] and d_c[c]["K"] == b_c[c]["K"]
+    assert d_c["CAM_02"]["t"] != b_c["CAM_02"]["t"] and d_c["CAM_02"]["K"] == b_c["CAM_02"]["K"]
+    assert draft["extra"]["spatial_update"]["verification_id"] == vid
+    new_pairs = client.get("/api/spatial/pairs", params={"profile_id": res["profile_id"]}).json()
+    changed = {(p["a"], p["b"]) for p, q in zip(new_pairs, pairs) if p["T_a_b"] != q["T_a_b"]}
+    assert changed == {("CAM_01", "CAM_02"), ("CAM_02", "CAM_03"), ("CAM_02", "CAM_04")}
+    assert client.get("/api/spatial/watch").json()["enabled"] is False
+    assert client.post("/api/spatial/watch", json={"enabled": True}, headers=auth(tokens["op"])).status_code == 403
+
+
+def board_ids_existing(client) -> dict:
+    return {b["board_id"]: b["id"] for b in client.get("/api/boards").json()}
+
+
 def test_websocket_hello(client):
     with client.websocket_connect("/ws") as ws:
         assert ws.receive_json()["type"] == "hello"

@@ -108,7 +108,11 @@ def render_detection(
     uv = project(Xc, intr.K, intr.dist)
     w, h = intr.image_size
     ok = (uv[:, 0] > margin_px) & (uv[:, 0] < w - margin_px) & (uv[:, 1] > margin_px) & (uv[:, 1] < h - margin_px)
-    ok &= rng.random(len(uv)) >= dropout
+    if board.is_chessboard:  # findChessboardCorners finds the whole grid or nothing
+        if not ok.all():
+            return None
+    else:
+        ok &= rng.random(len(uv)) >= dropout
     if ok.sum() < min_corners:
         return None
     ids = np.nonzero(ok)[0]

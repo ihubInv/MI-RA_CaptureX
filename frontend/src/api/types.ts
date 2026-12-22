@@ -328,7 +328,22 @@ export interface TakeBrief {
   stopped_at: string | null;
   clock_summary?: ClockSummary;
   clock_summary_stop?: ClockSummary;
-  clips: Record<string, { name: string; start_timecode: string | null }>;
+  clips: Record<string, { name: string; start_timecode: string | null; frames?: number }>;
+  stream?: { mode: "streaming" | "idle"; started: string[]; still_idle: string[]; mixed: boolean } | null;
+  stop_wait_ms?: number | null;
+  alignment?: TakeAlignment | null;
+}
+
+/** Where each camera's clip starts and ends vs the rig median (backend acquisition/record_timing.py). */
+export interface TakeAlignment {
+  cameras: Record<string, { start_ms: number; end_ms: number; frames: number; start_ok: boolean; end_ok: boolean }>;
+  tolerance_ms: number;
+  start_spread_ms: number;
+  end_spread_ms: number;
+  common_frames: number;
+  bad_start: string[];
+  bad_end: string[];
+  ok: boolean;
 }
 
 // Live view (Live page)
@@ -451,6 +466,125 @@ export interface ScanResult {
   cameras: FoundCamera[];
   missing: { id: string; ip: string; mac: string | null }[];
 }
+// ---- spatial sync (/api/spatial) ----
+export interface SpatialPose {
+  camera_id: string;
+  position_mm: [number, number, number];
+  quaternion_wxyz: [number, number, number, number];
+  heading_deg: number;
+  pitch_deg: number;
+  roll_deg: number;
+  viewing_direction: number[];
+  up_direction: number[];
+  T_cam_world: number[][];
+  T_world_cam: number[][];
+}
+export interface SpatialRigCamera extends SpatialPose {
+  K: number[][];
+  resolution: [number, number] | null;
+  rms_px: number | null;
+}
+export interface RigCheck {
+  level: "error" | "warning";
+  code: string;
+  message: string;
+  cameras: string[];
+}
+export interface SpatialRig {
+  profile: ProfileSummary;
+  world_frame: Record<string, string | null>;
+  volume_mm: [number, number, number];
+  cameras: SpatialRigCamera[];
+  validation: { ok: boolean; checks: RigCheck[] };
+  pose_graph: { edges: number; before: Record<string, number | null>; after: Record<string, number | null>; inconsistent_edges: any[] } | null;
+  spatial_update: Record<string, any> | null;
+  latest_movement: Record<string, Movement>;
+  world_reference: WorldReference | null;
+  checkerboard: { board_id: string; inner_corners: [number, number]; square_mm: number } | null;
+  graph: { components: string[][] | null; reference: string | null; edges: { a: string; b: string; shared_frames: number }[] | null } | null;
+  missing_cameras: string[];
+}
+export interface WorldReference {
+  board_id: string;
+  session_id: string;
+  position_m: [number, number, number];
+  rotation_deg: [number, number, number];
+  T_world_board: number[][];
+  outline_world_m: [number, number, number][];
+  seen_by: string[];
+}
+export interface BoardPose {
+  position_m: [number, number, number];
+  rotation_deg: [number, number, number];
+}
+export interface Checkerboard extends Board {
+  version: number;
+  inner_cols: number;
+  inner_rows: number;
+  orientation_ambiguous: boolean;
+  size_mm: [number, number];
+  warning?: string;
+}
+export interface CameraPair {
+  a: string;
+  b: string;
+  /** Maps camera b points into camera a. */
+  T_a_b: number[][];
+  /** T_cam_a_to_cam_b = T_world_to_cam_b · T_cam_a_to_world: maps camera a points into camera b. */
+  T_b_a: number[][];
+  R_b_a: number[][];
+  t_b_a_mm: number[];
+  baseline_mm: number;
+  rotation_deg: number;
+  axis_angle_deg: number;
+  confidence: { link: "direct" | "indirect"; shared_frames: number; rms_px: number | null; level: "high" | "medium" | "low" };
+}
+export interface PairDelta {
+  a: string;
+  b: string;
+  d_trans_mm: number;
+  d_rot_deg: number;
+  d_baseline_mm: number;
+}
+export interface SpatialCompare {
+  verification: Verification;
+  baseline_profile_id: number;
+  baseline_version: string;
+  baseline_is_active: boolean;
+  has_poses: boolean;
+  flagged: string[];
+  cameras: {
+    camera_id: string;
+    status: MoveStatus;
+    baseline: SpatialPose;
+    current: SpatialPose | null;
+    reproj_px: number | null;
+    n_targets: number;
+    d_trans_mm: number | null;
+    d_rot_deg: number | null;
+    d_position_mm: number[] | null;
+  }[];
+  pairs: PairDelta[];
+}
+export interface SpatialPlan {
+  ok: boolean;
+  updated: Record<string, { d_trans_mm: number; d_rot_deg: number; reproj_px: number; n_targets: number; status: string }>;
+  skipped: Record<string, string>;
+  unchanged: string[];
+  anchors: string[];
+  blocked: string[];
+  validation: { ok: boolean; checks: RigCheck[] };
+  comparison: { pairs: PairDelta[] };
+}
+export interface SpatialWatch {
+  enabled: boolean;
+  interval_min: number;
+  last_job_id: string | null;
+  last_started: string | null;
+  next: string | null;
+  last_error: string | null;
+}
+
 export interface SetupSaveResult {
   saved: number;
   added: string[];

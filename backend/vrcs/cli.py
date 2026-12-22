@@ -2,7 +2,8 @@
 
 Database-backed commands run the same job handlers as the API, in-process:
   init-db, create-user, inventory-sync, session-create, import, extract, detect,
-  calibrate-intrinsic, calibrate-extrinsic, approve, reject, verify, export, report, demo-run
+  calibrate-intrinsic, calibrate-extrinsic, approve, reject, verify, export, report, demo-run,
+  spatial-rig, spatial-update, spatial-check
 
 Engine only, no database (NFR-12):
   intrinsic-folder   calibrate one camera from a folder of board images
@@ -231,6 +232,29 @@ def cmd_report(a: argparse.Namespace) -> None:
     print(a.out)
 
 
+def cmd_spatial_rig(a: argparse.Namespace) -> None:
+    """Camera poses in the world frame and all camera-pair transforms of a rig profile."""
+    from .config import settings
+    from .db import repository as repo
+    from .spatial import service
+
+    with _db().session() as s:
+        p = repo.get_profile(s, a.profile) if a.profile else repo.active_profile(s)
+        if p is None:
+            sys.exit("no approved rig profile; pass --profile")
+        out = {"rig": service.rig_view(s, p, settings()), "pairs": service.rig_pairs(p)}
+    text = json.dumps(repo.to_jsonable(out), indent=2)
+    if a.out:
+        Path(a.out).write_text(text, encoding="utf-8")
+        print(a.out)
+        return
+    for c in out["rig"]["cameras"]:
+        x, y, z = c["position_mm"]
+        print(f"{c['camera_id']}: X {x:8.1f}  Y {y:8.1f}  Z {z:8.1f} mm   heading {c['heading_deg']:7.2f}  "
+              f"pitch {c['pitch_deg']:6.2f}  roll {c['roll_deg']:6.2f} deg")
+    print(f"{len(out['pairs'])} camera pairs; validation ok: {out['rig']['validation']['ok']}")
+
+
 def cmd_intrinsic_folder(a: argparse.Namespace) -> None:
     """Engine only: detect + calibrate one camera from a folder of images."""
     from .calibration.charuco import BoardSpec, detect_files
@@ -250,7 +274,9 @@ def cmd_intrinsic_folder(a: argparse.Namespace) -> None:
 def cmd_demo_data(a: argparse.Namespace) -> None:
     from .demo import make_demo_dataset
 
-    make_demo_dataset(Path(a.out), n_cameras=a.cameras)
+    truth = make_demo_dataset(Path(a.out), n_cameras=a.cameras, board_kind=a.board)
+    if a.board == "checkerboard":
+        print(f"world_ref board pose to enter for extrinsic calibration: {truth['world_ref_pose']}")
     print(f"demo dataset written to {a.out}")
 
 
@@ -367,6 +393,20 @@ def build_parser() -> argparse.ArgumentParser:
     p = add("verify", cmd_simple_job("verify", ["session_id"]), "movement check against the baseline (FR-21)")
     p.add_argument("--session", dest="session_id", required=True)
     p.add_argument("--user")
+    p = add("spatial-rig", cmd_spatial_rig, "spatial sync: camera poses in the world frame and all camera-pair transforms")
+    p.add_argument("--profile", type=int, help="rig profile id (default: the approved baseline)")
+    p.add_argument("--out", help="write JSON here instead of printing a summary")
+    p = add("spatial-update", cmd_simple_job("spatial_update", ["verification_id", "camera_ids", "include_watch"]),
+            "spatial sync: draft profile with the cameras a movement check found moved re-posed")
+    p.add_argument("--verification", dest="verification_id", type=int, required=True)
+    p.add_argument("--cameras", dest="camera_ids", help="only these cameras (default: the Moved ones)")
+    p.add_argument("--include-watch", action="store_true", default=None)
+    p.add_argument("--user")
+    p = add("spatial-check", cmd_simple_job("spatial_check", ["camera_ids", "auto_update"]),
+            "spatial sync: movement check from the live streams of the fixed reference targets")
+    p.add_argument("--cameras", dest="camera_ids")
+    p.add_argument("--auto-update", action="store_true", default=None)
+    p.add_argument("--user")
     p = add("export", cmd_export, "export a profile (FR-29)")
     p.add_argument("--profile", type=int, required=True)
     p.add_argument("--format", choices=["json", "opencv", "colmap"], default="json")
@@ -383,6 +423,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = add("demo-data", cmd_demo_data, "render a synthetic demo dataset")
     p.add_argument("--out", required=True)
     p.add_argument("--cameras", type=int, default=4)
+    p.add_argument("--board", choices=["charuco", "checkerboard"], default="charuco",
+                   help="checkerboard: a plain 9x6 chessboard for every session, world_ref at a non-origin pose")
     p = add("demo-run", cmd_demo_run, "run the whole workflow on a demo dataset")
     p.add_argument("--data", required=True)
     p.add_argument("--user", required=True, help="an approver login")

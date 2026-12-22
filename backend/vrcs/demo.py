@@ -20,10 +20,16 @@ import numpy as np
 from .calibration import synthetic as S
 from .calibration.camera_model import Intrinsics
 from .calibration.charuco import BoardSpec
+from .calibration.world_frame import T_world_board_from_pose
 
 # The demo renders at 1600x1200, a quarter of the PYXIS 6K width, so it uses a
 # coarser board than the lab's A1 board to stay detectable at oblique angles.
 DEMO_BOARD = BoardSpec("DEMO_8X6_100", 8, 6, 100.0, 75.0, "DICT_4X4_250", material="synthetic")
+# Plain checkerboard: 9 x 6 inner corners (10 x 7 squares of 80 mm), one odd one even count.
+DEMO_CHESSBOARD = BoardSpec.chessboard("DEMO_CB_9X6_80", 9, 6, 80.0, material="synthetic")
+# Where the checkerboard demo puts its world_ref board: flat on the floor, off centre and turned,
+# so the demo shows that the measured pose (not "board at the origin") sets the world frame.
+DEMO_CHESSBOARD_REF_POSE = {"position_m": [0.15, -0.1, 0.0], "rotation_deg": [0.0, 0.0, 20.0]}
 
 
 def demo_rig(n: int = 4, image_size: Tuple[int, int] = (1600, 1200), f_px: float = 1250.0, seed: int = 7) -> S.SyntheticRig:
@@ -62,10 +68,17 @@ def make_demo_dataset(
     moved_camera: Optional[str] = "CAM_02",
     moved_mm: float = 10.0,
     seed: int = 7,
+    board_kind: str = "charuco",
 ) -> Dict[str, Any]:
+    """``board_kind``: "charuco", or "checkerboard" for a plain chessboard. The
+    checkerboard dataset uses its one board for everything: intrinsic,
+    extrinsic, world_ref (at ``DEMO_CHESSBOARD_REF_POSE``) and verification
+    (the same board left fixed at that pose)."""
     out = Path(out)
     rig = demo_rig(n_cameras, seed=seed)
-    board = DEMO_BOARD
+    chess = board_kind == "checkerboard"
+    board = DEMO_CHESSBOARD if chess else DEMO_BOARD
+    rig = S.SyntheticRig(rig.cameras, rig.intrinsics, rig.T_cam_world, board)
     # Intrinsic session: the board close to each camera in turn.
     for cam in rig.cameras:
         poses = S.intrinsic_poses(rig.intrinsics[cam], board, n_intrinsic, seed=int(cam[-2:]) * 31, dist_range_m=(1.0, 2.0))
@@ -78,11 +91,18 @@ def make_demo_dataset(
                                face_azimuths_deg=between, azimuth_jitter_deg=10.0, board=board)
     for f, T_wb in sorted(path.items()):
         _render_world(rig, out / "extrinsic", [(board, T_wb)], f + 1, seed + f)
-    # World reference: board flat at the volume centre.
+    # World reference: board flat at the volume centre (checkerboard: at its measured pose).
+    ref_pose = DEMO_CHESSBOARD_REF_POSE if chess else {"position_m": [0.0, 0.0, 0.0], "rotation_deg": [0.0, 0.0, 0.0]}
+    T_world_ref = T_world_board_from_pose(board, ref_pose["position_m"], ref_pose["rotation_deg"])
     for f in (1, 2):
-        _render_world(rig, out / "world_ref", [(board, S.world_ref_pose(board))], f, seed + 500 + f)
-    # Verification tower (one board per face; each camera sees two).
-    targets = S.verification_targets(center=(0.0, 0.0, 0.8), n_faces=4, radius_m=0.5, phase_deg=45.0, include_floor=False, base=board)
+        _render_world(rig, out / "world_ref", [(board, T_world_ref)], f, seed + 500 + f)
+    if chess:
+        # Identical checkerboards cannot be told apart, so verification uses the one board,
+        # left fixed on its floor mark where every camera sees it.
+        targets = [(board.board_id, board, T_world_ref)]
+    else:
+        # Verification tower (one board per face; each camera sees two).
+        targets = S.verification_targets(center=(0.0, 0.0, 0.8), n_faces=4, radius_m=0.5, phase_deg=45.0, include_floor=False, base=board)
     tw = [(b, T) for _tid, b, T in targets]
     for f in (1, 2, 3):
         _render_world(rig, out / "verification", tw, f, seed + 700 + f)
@@ -97,6 +117,8 @@ def make_demo_dataset(
             for c in rig.cameras
         },
         "board": board.to_dict(),
+        "world_ref_pose": ref_pose,
+        "T_world_world_ref_board": T_world_ref.tolist(),
         "targets": [{"target_id": tid, "board": b.to_dict(), "T_world_board": T.tolist()} for tid, b, T in targets],
         "moved": {"camera": moved_camera, "mm": moved_mm, "deg": 0.3} if moved_camera else None,
     }

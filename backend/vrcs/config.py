@@ -71,15 +71,18 @@ def _deep_merge(a: Dict[str, Any], b: Dict[str, Any]) -> Dict[str, Any]:
 
 DEFAULTS: Dict[str, Any] = {
     "polling": {"interval_s": 10, "timeout_s": 2, "fail_count": 3, "ping_method": "auto", "use_camera_websocket": False},
-    "calibration": {"min_corners": 12, "outlier_factor": 3.0, "huber_px": 1.5, "dist_model": "opencv5", "detect_downscale": 0.5, "ba_max_nfev": 200},
+    "calibration": {"min_corners": 12, "outlier_factor": 3.0, "huber_px": 1.5, "dist_model": "opencv5", "detect_downscale": 0.5, "ba_max_nfev": 200,
+                    "pose_graph": True},
     "acquisition": {"blur_percentile": 20, "max_clipped_fraction": 0.02, "min_tilt_spread_deg": 15, "duplicate_deg": 2.0, "duplicate_frac_width": 0.02},
-    "world": {"up": "+Z", "units": "m", "volume_mm": [4000, 4000, 2500]},
+    "world": {"up": "+Z", "units": "m", "volume_mm": [4000, 4000, 2500],
+              "reference_board_pose": {"position_m": [0.0, 0.0, 0.0], "rotation_deg": [0.0, 0.0, 0.0]}},
     "monitoring": {
         "thresholds": {"stable_mm": 1.0, "moved_mm": 3.0, "stable_deg": 0.05, "moved_deg": 0.20},
         "per_camera_thresholds": {},
         "optics_tolerance": {"focus_normalised": 0.005, "zoom_mm": 0.5},
         "reproj_jump_factor": 2.0,
         "target_misplaced_min_fraction": 0.5,
+        "max_observation_px": 2.0,
         "verification_overdue_days": 7,
     },
     "auth": {"token_hours": 12},
@@ -94,6 +97,8 @@ DEFAULTS: Dict[str, Any] = {
         "software_sync": True,
         "clock_measure_seconds": 1.0,
         "max_clock_uncertainty_ms": 8.0,
+        "uniform_stream_state": True,  # record_timing.py: same live-stream state on every camera before Record
+        "align_stop": True,  # time Stop so streaming cameras end on the same whole second
     },
     "live": {
         "server_ip": None,  # address the cameras push to; default: cameras.yaml network.workstation_ip
@@ -115,6 +120,12 @@ DEFAULTS: Dict[str, Any] = {
         "ring": 4,
         "decode_fps": 15.0,
         "hwaccel": "d3d11va",
+    },
+    "spatial": {
+        "update": {"statuses": ["moved"], "min_targets": 2, "max_reproj_px": 1.5, "min_anchor_cameras": 2},
+        "live_check": {"frames": 5, "fps": 2.0, "timeout_s": 25, "reference_targets": []},
+        "watch": {"enabled": False, "interval_min": 30, "auto_draft": True},
+        "min_separation_mm": 50,
     },
     "paths": {"data_root": "calibration_data", "profiles_root": "calibration_profiles"},
 }

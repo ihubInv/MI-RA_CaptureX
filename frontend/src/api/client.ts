@@ -67,6 +67,10 @@ export async function api<T = any>(path: string, init: RequestInit & { json?: un
     throw new ApiError(res.status, code, message, details);
   }
   const ct = res.headers.get("content-type") || "";
+  if (path.startsWith("/api/") && ct.includes("text/html")) {
+    // The SPA fallback answered: the backend has no such route (usually a server older than the dashboard).
+    throw new ApiError(404, "API_ROUTE_MISSING", `${path.split("?")[0]} is not served by this backend: restart the VRCS server so it runs the current code`);
+  }
   return (ct.includes("application/json") ? res.json() : (res.text() as any)) as Promise<T>;
 }
 

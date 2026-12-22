@@ -3,6 +3,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, ApiError, post } from "../api/client";
 import type { CameraCard, MoveStatus, SyncReport, TakeBrief } from "../api/types";
+import StopCheck from "../components/StopCheck";
 import SyncPanel, { SYNC_META } from "../components/SyncPanel";
 import MovementChart from "../components/MovementChart";
 import { ver, ACTION_TEXT, Button, Card, ErrorBox, fmt, HealthDot, MoveChip, PageTitle, td, th, when } from "../components/ui";
@@ -83,6 +84,28 @@ function TakeLine({ t }: { t: TakeBrief }) {
   );
 }
 
+/** The last takes with their start/stop check, so a take can be confirmed after Stop (from any page). */
+function RecentTakes() {
+  const q = useQuery({ queryKey: ["takes"], queryFn: () => api<TakeBrief[]>("/api/takes"), refetchInterval: 10_000 });
+  const done = (q.data || []).filter((t) => t.stopped_at).slice(0, 5);
+  if (!done.length) return null;
+  return (
+    <Card title="Recent takes — start/stop check" className="mb-4">
+      <div className="divide-y divide-line">
+        {done.map((t, i) => (
+          <div key={t.take_id} className="py-2.5 first:pt-0 last:pb-0">
+            <div className="mb-1 text-xs text-ink-faint">
+              <span className="font-mono text-ink-muted">{t.take_id}</span> · {t.camera_ids.length} cameras
+              {t.stream?.started?.length ? <> · live stream started on {t.stream.started.join(", ")} before Record</> : null}
+            </div>
+            <StopCheck take={t} open={i === 0 && !!t.alignment && !t.alignment.ok} />
+          </div>
+        ))}
+      </div>
+    </Card>
+  );
+}
+
 export default function CamerasPage() {
   const qc = useQueryClient();
   const cams = useQuery({ queryKey: ["cameras"], queryFn: () => api<CameraCard[]>("/api/cameras"), refetchInterval: 15_000 });
@@ -100,6 +123,7 @@ export default function CamerasPage() {
     onError: (e) => { if (e instanceof ApiError && e.code === "SYNC_NOT_READY") setUnsynced(e.details.sync as SyncReport); },
   });
   const recordError = record.error instanceof ApiError && record.error.code === "SYNC_NOT_READY" ? null : record.error;
+  const streamMixed = record.error instanceof ApiError && record.error.code === "STREAM_STATE_MIXED";
   const list = (cams.data || []).map((c) => ({ ...c, status: live.data?.[c.id] || c.status }));
   const toggle = (id: string) => setSel((s) => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n; });
   const all = list.length > 0 && sel.size === list.length;
@@ -115,7 +139,15 @@ export default function CamerasPage() {
         </>}
       />
       <ErrorBox error={cams.error || refresh.error || recordError} />
+      {streamMixed && (
+        <div className="mb-3 mt-2 flex justify-end">
+          <Button kind="danger" role="operator" disabled={record.isPending} onClick={() => record.mutate({ recording: true, force: true })}>
+            Record anyway (logged)
+          </Button>
+        </div>
+      )}
       <div className="mb-4"><SyncPanel /></div>
+      <RecentTakes />
       {unsynced && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60" onClick={() => setUnsynced(null)}>
           <div className="w-[560px] space-y-3 rounded-lg border border-critical/60 bg-surface-1 p-5" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal>
@@ -143,6 +175,10 @@ export default function CamerasPage() {
           {record.data.results.filter((r) => r.ok).length}/{record.data.results.length} cameras answered
           {record.data.spread_ms !== null && <> · start spread {fmt(record.data.spread_ms, 0)} ms</>}
           {record.data.take && <TakeLine t={record.data.take} />}
+          {record.data.take?.stream?.started?.length ? (
+            <div className="mt-1 text-ink-muted">Live stream started on {record.data.take.stream.started.join(", ")} first, so every camera records the same way.</div>
+          ) : null}
+          {record.data.take?.stopped_at && <div className="mt-2 border-t border-line pt-2"><StopCheck take={record.data.take} open={!record.data.take.alignment?.ok} /></div>}
           {record.data.results.filter((r) => !r.ok).map((r) => <div key={r.camera_id} className="text-critical">✕ {r.camera_id}: {r.error}</div>)}
         </div>
       )}

@@ -17,7 +17,8 @@ import ReportsPage from "./pages/Reports";
 import LivePage from "./pages/Live";
 import SetupPage from "./pages/Setup";
 
-const RigPage = lazy(() => import("./pages/Rig3D")); // three.js is loaded only on this page
+const RigPage = lazy(() => import("./pages/Rig3D")); // three.js is loaded only on the 3D pages
+const SpatialPage = lazy(() => import("./pages/Spatial"));
 
 type NavItem = { to: string; label: string; icon: IconName; admin?: boolean };
 const NAV: { group: string; items: NavItem[] }[] = [
@@ -35,6 +36,7 @@ const NAV: { group: string; items: NavItem[] }[] = [
       { to: "/sessions", label: "Sessions", icon: "sessions" },
       { to: "/calibration", label: "Calibration", icon: "calibration" },
       { to: "/rig", label: "3D rig", icon: "rig" },
+      { to: "/spatial", label: "Spatial Synchronization", icon: "spatial" },
     ],
   },
   {
@@ -212,6 +214,7 @@ function Shell({ tok }: { tok: Token }) {
               <Route path="/sessions/:sid/qc" element={<QCPage />} />
               <Route path="/calibration" element={<CalibrationPage />} />
               <Route path="/rig" element={<RigPage />} />
+              <Route path="/spatial" element={<SpatialPage />} />
               <Route path="/monitoring" element={<MonitoringPage />} />
               <Route path="/reports" element={<ReportsPage />} />
               <Route path="/setup" element={<SetupPage />} />

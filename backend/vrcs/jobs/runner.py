@@ -102,6 +102,7 @@ def handler(name: str) -> Callable[[Handler], Handler]:
 
 
 def execute_job(db: Database, hub: EventHub, job_id: str) -> None:
+    from ..spatial import jobs as _spatial_jobs  # noqa: F401 - spatial_check, spatial_update
     from . import handlers  # noqa: F401 - registers HANDLERS
 
     with db.session() as s:
@@ -198,6 +199,7 @@ class DramatiqRunner:
 
 
 def _create_job(db: Database, jtype: str, params: Dict[str, Any], user_id: Optional[int]) -> str:
+    from ..spatial import jobs as _spatial_jobs  # noqa: F401
     from . import handlers  # noqa: F401
 
     if jtype not in HANDLERS:

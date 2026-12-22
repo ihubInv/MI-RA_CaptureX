@@ -11,6 +11,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy import select
 
+from ..acquisition import record_timing
 from ..acquisition.take_import import scan_folder
 from ..acquisition.takes import TakeStore
 from ..camera import clock_sync
@@ -134,6 +135,20 @@ async def record(body: RecordBody, st: AppState = Depends(get_state), p: Princip
             )
     cfg_sync = settings()["sync"]
     soft = bool(cfg_sync.get("software_sync", True))
+    stream: Optional[Dict[str, Any]] = None
+    if body.recording and len(body.camera_ids) > 1 and cfg_sync.get("uniform_stream_state", True):
+        # Streaming and non-streaming cameras start ~150 ms and stop 0.3-0.5 s apart
+        # (acquisition/record_timing.py), so every camera gets the same stream state first.
+        stream = await _uniform_streams(st, body.camera_ids)
+        if stream["mixed"] and not body.force:
+            raise repo.DomainError(
+                "STREAM_STATE_MIXED",
+                "Live stream could not be started on " + ", ".join(stream["still_idle"]) + ". Cameras that stream and "
+                "cameras that do not start and stop recording at different times (up to half a second). Start their "
+                "live view (Live page) and press Record again, or record anyway (force).",
+                409,
+                {"stream": stream},
+            )
     takes = TakeStore(st.root)
     take: Optional[Dict[str, Any]] = None
     secs = float(cfg_sync.get("clock_measure_seconds", 1.0))
@@ -149,7 +164,15 @@ async def record(body: RecordBody, st: AppState = Depends(get_state), p: Princip
         # Timecode runs free, so the start reading is taken just before the start, while the
         # cameras are idle: in the first second of a recording they answer unevenly (+-40 ms).
         start_readings = await clock_sync.measure_rig([_client(st, c) for c in body.camera_ids], float(fps), secs)
+    stop_wait = 0.0
+    if (not body.recording and take is not None and cfg_sync.get("align_stop", True)
+            and (take.get("stream") or {}).get("mode") == "streaming" and take.get("record_sent_at")):
+        # Streaming cameras end their clip on a whole second of clip time: send Stop where that
+        # second is the same for every camera (acquisition/record_timing.py).
+        stop_wait = record_timing.stop_wait_s(float(take["record_sent_at"]), time.time())
+        await asyncio.sleep(stop_wait)
     results = await record_many([_client(st, c) for c in body.camera_ids], body.recording, body.clip_name)
+    sent_at = min((r["requested_at"] for r in results), default=time.time())
     if body.recording and soft:
         ok_ids = [r["camera_id"] for r in results if r["ok"]]
         if fps and ok_ids:
@@ -165,6 +188,8 @@ async def record(body: RecordBody, st: AppState = Depends(get_state), p: Princip
                 "sync_state": (sync or {}).get("state"),
                 "clocks": {"start": {c: r.to_dict() for c, r in readings.items()}},
                 "clips": {},
+                "record_sent_at": sent_at,
+                "stream": stream,
             }
             take["clock_summary"] = clock_sync.rig_summary(readings)
             takes.save(take)
@@ -178,6 +203,9 @@ async def record(body: RecordBody, st: AppState = Depends(get_state), p: Princip
         readings = await clock_sync.measure_rig([_client(st, c) for c in ids], float(take["fps"]), secs)
         take["clocks"]["stop"] = {c: r.to_dict() for c, r in readings.items()}
         take["clock_summary_stop"] = clock_sync.rig_summary(readings)
+        take["stop_sent_at"] = sent_at
+        take["stop_wait_ms"] = round(stop_wait * 1000.0, 1)
+        take["alignment"] = record_timing.alignment(take)
         takes.save(take)
     with st.db.session() as s:
         target = body.camera_ids[0] if len(body.camera_ids) == 1 else f"{len(body.camera_ids)} cameras"
@@ -196,8 +224,50 @@ async def record(body: RecordBody, st: AppState = Depends(get_state), p: Princip
 def _take_brief(take: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     if take is None:
         return None
-    return {k: take.get(k) for k in ("take_id", "camera_ids", "fps", "started_at", "stopped_at", "clock_summary",
-                                     "clock_summary_stop")} | {"clips": take.get("clips") or {}}
+    brief = {k: take.get(k) for k in ("take_id", "camera_ids", "fps", "started_at", "stopped_at", "clock_summary",
+                                      "clock_summary_stop", "stream", "stop_wait_ms")}
+    brief["clips"] = take.get("clips") or {}
+    # Older takes were saved before the start/end check existed: work it out from their clocks.
+    brief["alignment"] = take.get("alignment") or (record_timing.alignment(take) if take.get("stopped_at") else None)
+    return brief
+
+
+async def _uniform_streams(st: AppState, camera_ids: List[str], wait_s: float = 25.0) -> Dict[str, Any]:
+    """Give every camera the same live-stream state before Record.
+
+    The firmware refuses to stop a stream over the API, so when some cameras stream and some do not,
+    the idle ones are started (towards CaptureX's own receiver) and waited for.
+    """
+    from ..camera import livestream as ls
+    from . import routes_live
+
+    stat = await asyncio.gather(*(ls.status(_client(st, c)) for c in camera_ids))
+    states = {s["camera_id"]: s.get("status") for s in stat}
+    streaming = [c for c in camera_ids if states.get(c) in ls.ACTIVE_STATES]
+    out: Dict[str, Any] = {"mode": "streaming" if streaming else "idle", "started": [], "still_idle": [],
+                           "mixed": False, "states": states}
+    if not streaming or len(streaming) == len(camera_ids):
+        return out
+    idle = [c for c in camera_ids if c not in streaming]
+    cfg = routes_live.live_cfg(st)
+    try:
+        mtx = await routes_live.ensure_mediamtx(cfg, st.root) if cfg.get("autostart_mediamtx", True) \
+            else await ls.mediamtx_state(cfg["mediamtx_api"])
+    except Exception as e:  # noqa: BLE001 - reported as cameras still idle
+        mtx = {"running": False, "error": str(e)}
+    if mtx.get("running"):
+        res = await asyncio.gather(*(ls.start(_client(st, c), cfg["server_ip"], int(cfg["rtmp_port"])) for c in idle))
+        out["started"] = [r["camera_id"] for r in res if r.get("ok")]
+        deadline = time.monotonic() + wait_s
+        while time.monotonic() < deadline:
+            now = await asyncio.gather(*(ls.status(_client(st, c)) for c in idle))
+            states.update({s["camera_id"]: s.get("status") for s in now})
+            if all(states.get(c) == "Streaming" for c in idle):
+                break
+            await asyncio.sleep(1.0)
+    out["still_idle"] = [c for c in idle if states.get(c) not in ls.ACTIVE_STATES]
+    out["mixed"] = bool(out["still_idle"])
+    return out
 
 
 async def _clip_ids(st: AppState, camera_ids: List[str]) -> Dict[str, set]:

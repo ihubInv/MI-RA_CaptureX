@@ -197,12 +197,17 @@ def verify(
     reproj_jump_factor: float = 2.0,
     min_corners: int = 12,
     misplaced_min_fraction: float = 0.5,
+    max_observation_px: Optional[float] = None,
 ) -> VerificationResult:
     """Compare every camera's current pose with the baseline and classify it (spec 9.1).
 
     Each target's ``expected_T_world_target`` is where it should be (fixed by
     the first check made against this baseline). Without it the target's pose
     comes from the consensus alone and misplacement is not judged.
+
+    ``max_observation_px``: a camera whose target corners fit its solved pose
+    worse than this is Not verified, never Moved: the observation (blur,
+    glare, a mis-detected board) is not trusted to measure anything.
     """
     def th_for(c: str) -> Thresholds:
         return thresholds if isinstance(thresholds, Thresholds) else thresholds.get(c, Thresholds())
@@ -275,6 +280,13 @@ def verify(
         n = int(sum(e[2] for e in est))
         n_targets = len(est)
         d_mm, d_deg = pose_delta(base.T_cam_world, T_now)
+        if max_observation_px is not None and rms > max_observation_px:
+            results[cam] = CameraMovement(
+                cam, Status.NOT_VERIFIED, Action.RECHECK, d_trans_mm=d_mm, d_rot_deg=d_deg, reproj_px=rms,
+                reasons=[f"target observation unreliable: {rms:.2f} px reprojection error (limit {max_observation_px:g} px)"],
+                n_frames=n, n_targets=n_targets,
+            )
+            continue
         status = classify_pose(d_mm, d_deg, th_for(cam))
         reasons: List[str] = []
         lens_reasons = optics_changed((lens_now or {}).get(cam), base.lens, optics_tolerance)

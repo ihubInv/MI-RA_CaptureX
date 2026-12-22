@@ -12,7 +12,7 @@ turned 180 degrees about X so Z points up out of the floor.
 
 from __future__ import annotations
 
-from typing import Dict, Mapping
+from typing import Dict, Mapping, Optional, Sequence
 
 import numpy as np
 
@@ -33,9 +33,45 @@ def T_world_board_for_world_ref(board: BoardSpec, z_offset_m: float = 0.0) -> np
     return make_T(FLIP_X, t)
 
 
-def T_world_ref_from_board(T_ref_board: np.ndarray, board: BoardSpec, z_offset_m: float = 0.0) -> np.ndarray:
-    """Given the world_ref board pose in the reference frame, return T_world_ref."""
-    return T_world_board_for_world_ref(board, z_offset_m) @ inv_T(T_ref_board)
+def _rot_xyz(rotation_deg: Sequence[float]) -> np.ndarray:
+    rx, ry, rz = np.radians(np.asarray(rotation_deg, dtype=float))
+    cx, sx, cy, sy, cz, sz = np.cos(rx), np.sin(rx), np.cos(ry), np.sin(ry), np.cos(rz), np.sin(rz)
+    Rx = np.array([[1, 0, 0], [0, cx, -sx], [0, sx, cx]])
+    Ry = np.array([[cy, 0, sy], [0, 1, 0], [-sy, 0, cy]])
+    Rz = np.array([[cz, -sz, 0], [sz, cz, 0], [0, 0, 1]])
+    return Rz @ Ry @ Rx
+
+
+def T_world_board_from_pose(board: BoardSpec, position_m: Sequence[float] = (0.0, 0.0, 0.0),
+                            rotation_deg: Sequence[float] = (0.0, 0.0, 0.0)) -> np.ndarray:
+    """World pose of a reference board from its *measured* placement in the lab.
+
+    The placement describes the board's face frame: origin at the board
+    centre, x along a row of squares (from corner 0 toward corner 1), z out of
+    the printed face, y = z x x. ``position_m`` is that centre in world metres;
+    ``rotation_deg`` = (rx, ry, rz) turns the face frame from "lying face up,
+    x along world X" about world X, then Y, then Z (R = Rz Ry Rx).
+
+    Zero pose = the board face up at the origin (``T_world_board_for_world_ref``).
+    A board hung on the wall at world Y = +1.5 m, facing the volume centre
+    (face normal -Y) with its rows along +X, centre 1 m up: position
+    (0, 1.5, 1.0), rotation (90, 0, 0).
+    """
+    c = board.center_point()
+    T_world_face = make_T(_rot_xyz(rotation_deg), np.asarray(position_m, dtype=float))
+    return T_world_face @ make_T(FLIP_X, -FLIP_X @ c)
+
+
+def T_world_ref_from_board(T_ref_board: np.ndarray, board: BoardSpec, z_offset_m: float = 0.0,
+                           T_world_board: Optional[np.ndarray] = None) -> np.ndarray:
+    """Given the world_ref board pose in the reference frame, return T_world_ref.
+
+    ``T_world_board`` is the board's known world pose; when omitted the board
+    is taken to lie face up at the origin.
+    """
+    if T_world_board is None:
+        T_world_board = T_world_board_for_world_ref(board, z_offset_m)
+    return T_world_board @ inv_T(T_ref_board)
 
 
 def to_world(T_cam_ref: Mapping[str, np.ndarray], T_world_ref: np.ndarray) -> Dict[str, np.ndarray]:

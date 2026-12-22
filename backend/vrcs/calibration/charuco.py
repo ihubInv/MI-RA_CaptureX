@@ -1,8 +1,19 @@
-"""ChArUco board definition and corner detection (spec 8.1, 8.2; FR-10, FR-11).
+"""Calibration board definition and corner detection (spec 8.1, 8.2; FR-10, FR-11).
 
-Uses the OpenCV >= 4.7 ArUco API (``cv2.aruco.CharucoDetector``). The
-deprecated ``calibrateCameraCharuco`` path is never used: corners are matched
-to board points here and calibration calls ``cv2.calibrateCamera`` directly.
+Two kinds of board, one corner numbering:
+
+* ChArUco: OpenCV >= 4.7 ArUco API (``cv2.aruco.CharucoDetector``); partial
+  views work because every corner is identified by its markers.
+* Plain checkerboard (``dictionary == "CHESSBOARD"``): ``cv2.findChessboardCorners``
+  then ``cv2.cornerSubPix``. The whole inner-corner grid must be in view. The
+  corners are put in board order (see ``detect_chessboard``) so that every
+  camera numbers them the same way.
+
+Either way corner ``id = row * (squares_x - 1) + col`` sits at
+((col+1)*s, (row+1)*s, 0) in the board frame, so intrinsic and extrinsic
+calibration, monitoring and spatial sync work on both unchanged. The
+deprecated ``calibrateCameraCharuco`` path is never used: calibration calls
+``cv2.calibrateCamera`` directly.
 """
 
 from __future__ import annotations
@@ -22,9 +33,18 @@ except ImportError:  # pragma: no cover
     cv2 = None  # type: ignore[assignment]
 
 
+CHESSBOARD = "CHESSBOARD"
+
+
 @dataclass(frozen=True)
 class BoardSpec:
-    """Physical board. Sizes are the *measured* values, in millimetres."""
+    """Physical board. Sizes are the *measured* values, in millimetres.
+
+    A plain checkerboard is stored with ``dictionary = "CHESSBOARD"``,
+    ``squares_x/y`` = inner corners + 1 and ``marker_mm = 0``; build one with
+    ``BoardSpec.chessboard``. Square (i, j) (column i, row j, from the board's
+    origin corner) is black when i + j is even.
+    """
 
     board_id: str
     squares_x: int
@@ -43,6 +63,10 @@ class BoardSpec:
 
     @classmethod
     def from_dict(cls, d: Mapping[str, Any]) -> "BoardSpec":
+        """Also reads a checkerboard written as {board_id, inner_cols, inner_rows, square_mm}."""
+        if "inner_cols" in d and "inner_rows" in d:
+            d = {**d, "squares_x": int(d["inner_cols"]) + 1, "squares_y": int(d["inner_rows"]) + 1,
+                 "marker_mm": 0.0, "dictionary": CHESSBOARD}
         keys = cls.__dataclass_fields__.keys()
         clean = {k: d[k] for k in keys if k in d}
         if "measured_on" in clean:
@@ -54,8 +78,38 @@ class BoardSpec:
         with open(path, "r", encoding="utf-8") as f:
             return cls.from_dict(yaml.safe_load(f))
 
+    @classmethod
+    def chessboard(cls, board_id: str, inner_cols: int, inner_rows: int, square_mm: float, **kw: Any) -> "BoardSpec":
+        """Plain checkerboard from its inner-corner counts (OpenCV ``patternSize = (cols, rows)``)."""
+        return cls(board_id, int(inner_cols) + 1, int(inner_rows) + 1, float(square_mm), 0.0, CHESSBOARD, **kw)
+
     def to_dict(self) -> Dict[str, Any]:
         return {k: getattr(self, k) for k in self.__dataclass_fields__}
+
+    @property
+    def is_chessboard(self) -> bool:
+        return self.dictionary == CHESSBOARD
+
+    @property
+    def inner_corners(self) -> Tuple[int, int]:
+        """(columns, rows) of inner corners: OpenCV's ``patternSize``."""
+        return self.squares_x - 1, self.squares_y - 1
+
+    @property
+    def orientation_ambiguous(self) -> bool:
+        """A checkerboard looks the same turned 180 degrees when inner columns + rows is even:
+        then two cameras can number its corners in opposite orders. Use e.g. 9 x 6, not 8 x 6."""
+        c, r = self.inner_corners
+        return self.is_chessboard and (c + r) % 2 == 0
+
+    def validate(self) -> None:
+        """Raise ValueError (or OpenCV's error) when the board cannot be used."""
+        if self.squares_x < 3 or self.squares_y < 3:
+            raise ValueError("a board needs at least 2 x 2 inner corners")
+        if self.square_mm <= 0:
+            raise ValueError("square size must be positive")
+        if not self.is_chessboard:
+            self.make_cv_board()
 
     @property
     def n_corners(self) -> int:
@@ -88,6 +142,8 @@ class BoardSpec:
     def make_cv_board(self) -> Any:
         if cv2 is None:
             raise RuntimeError("OpenCV is required for detection")
+        if self.is_chessboard:
+            raise ValueError("a plain checkerboard has no ArUco board")
         d = cv2.aruco.getPredefinedDictionary(getattr(cv2.aruco, self.dictionary))
         n_markers = (self.squares_x * self.squares_y) // 2
         ids = np.arange(self.marker_id_offset, self.marker_id_offset + n_markers, dtype=np.int32)
@@ -95,6 +151,12 @@ class BoardSpec:
 
     def render(self, px_per_square: int = 100, margin_px: int = 0) -> np.ndarray:
         """Image of the board (for printing, and for synthetic detection tests)."""
+        if self.is_chessboard:
+            # Pixel (u, v) shows board point (u, v) * square / px_per_square: image x = board X.
+            ii, jj = np.meshgrid(np.arange(self.squares_x * px_per_square) // px_per_square,
+                                 np.arange(self.squares_y * px_per_square) // px_per_square)
+            img = np.where((ii + jj) % 2 == 0, 0, 255).astype(np.uint8)
+            return cv2.copyMakeBorder(img, margin_px, margin_px, margin_px, margin_px, cv2.BORDER_CONSTANT, value=255) if margin_px else img
         board = self.make_cv_board()
         size = (self.squares_x * px_per_square + 2 * margin_px, self.squares_y * px_per_square + 2 * margin_px)
         return board.generateImage(size, marginSize=margin_px, borderBits=1)
@@ -188,6 +250,9 @@ def detect(
     if cv2 is None:
         raise RuntimeError("OpenCV is required for detection")
     gray = _to_gray(img)
+    if board.is_chessboard:
+        d = detect_chessboard(gray, board, downscale, frame)
+        return d if d is not None and len(d) >= min_corners else None
     cv_board = _cv_board if _cv_board is not None else board.make_cv_board()
     det = cv2.aruco.CharucoDetector(cv_board)
     small = gray
@@ -203,6 +268,74 @@ def detect(
     crit = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 50, 1e-4)
     cv2.cornerSubPix(gray, ch_corners, (5, 5), (-1, -1), crit)
     return Detection(frame, ch_ids.ravel(), ch_corners.reshape(-1, 2))
+
+
+def _patch_mean(gray: np.ndarray, p: np.ndarray, r: int) -> float:
+    h, w = gray.shape[:2]
+    x, y = int(round(p[0])), int(round(p[1]))
+    return float(gray[max(0, y - r): min(h, y + r + 1), max(0, x - r): min(w, x + r + 1)].mean())
+
+
+def _board_order(gray: np.ndarray, grid: np.ndarray, board: BoardSpec) -> Optional[np.ndarray]:
+    """Put a (rows, cols, 2) corner grid from findChessboardCorners into board order.
+
+    OpenCV may start the grid at any end. Board order is the one where
+    (a) board X (along a row) then board Y (down the columns) turn the same
+        way as image x then y, as for any board seen from its printed side, and
+    (b) the square between corners 0, 1, cols and cols+1 is black.
+    (a) removes the mirrored orders; (b) the 180-degree one, which needs
+    inner cols + rows odd. A symmetric board keeps the order whose corner 0
+    is nearest the image's top left (one camera only; see orientation_ambiguous).
+    """
+    rows, cols = grid.shape[:2]
+    cands = [grid, grid[::-1, ::-1], grid[::-1, :], grid[:, ::-1]]
+
+    def handed(g: np.ndarray) -> bool:
+        a, b = g[0, 1] - g[0, 0], g[1, 0] - g[0, 0]
+        return float(a[0] * b[1] - a[1] * b[0]) > 0
+
+    def cell(g: np.ndarray, r: int, c: int) -> np.ndarray:
+        return g[r: r + 2, c: c + 2].reshape(-1, 2).mean(axis=0)
+
+    ok = [g for g in cands if handed(g)]
+    if not ok:
+        return None
+    if board.orientation_ambiguous:
+        return min(ok, key=lambda g: float(g[0, 0].sum()))
+    spacing = float(np.median(np.linalg.norm(np.diff(grid, axis=1), axis=2)))
+    rad = max(1, int(spacing * 0.15))
+    for g in ok:
+        first = _patch_mean(gray, cell(g, 0, 0), rad)
+        nxt = _patch_mean(gray, cell(g, 0, 1) if cols > 2 else cell(g, 1, 0), rad)
+        if first < nxt:
+            return g
+    return None
+
+
+def detect_chessboard(gray: np.ndarray, board: BoardSpec, downscale: float = 1.0, frame: int = 0) -> Optional[Detection]:
+    """Plain checkerboard: cv2.findChessboardCorners (whole grid), cv2.cornerSubPix at full resolution."""
+    cols, rows = board.inner_corners
+    small = gray
+    if downscale < 1.0:
+        small = cv2.resize(gray, None, fx=downscale, fy=downscale, interpolation=cv2.INTER_AREA)
+    flags = cv2.CALIB_CB_ADAPTIVE_THRESH | cv2.CALIB_CB_NORMALIZE_IMAGE | cv2.CALIB_CB_FAST_CHECK
+    found, corners = cv2.findChessboardCorners(small, (cols, rows), flags=flags)
+    if not found or corners is None or len(corners) != cols * rows:
+        return None
+    corners = corners.astype(np.float32).reshape(-1, 1, 2)
+    if downscale < 1.0:
+        corners = corners / np.float32(downscale)
+    g = corners.reshape(rows, cols, 2)
+    spacing = min(float(np.median(np.linalg.norm(np.diff(g, axis=1), axis=2))),
+                  float(np.median(np.linalg.norm(np.diff(g, axis=0), axis=2))))
+    # The search window must stay inside one square or it snaps to a neighbouring corner.
+    win = int(np.clip(spacing * 0.35, 2, 25))
+    crit = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 50, 1e-4)
+    cv2.cornerSubPix(gray, corners, (win, win), (-1, -1), crit)
+    ordered = _board_order(gray, corners.reshape(rows, cols, 2).astype(np.float64), board)
+    if ordered is None:
+        return None
+    return Detection(frame, np.arange(cols * rows), ordered.reshape(-1, 2))
 
 
 def _detect_file(args: Tuple[str, Dict[str, Any], int, float, int]) -> Tuple[int, Optional[Detection], Tuple[int, int]]:
